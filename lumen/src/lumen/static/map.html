@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LUMEN — activity index</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --border: #30363d;
+    --fg: #e6edf3; --muted: #8b949e;
+    --up: #2f9e44; --down: #e03131;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { background: var(--bg); color: var(--fg); display: flex; }
+  #map { flex: 1; height: 100vh; background: #0d1117; }
+  .leaflet-container { background: #0d1117; }
+
+  #side {
+    width: 340px; height: 100vh; overflow-y: auto; flex: none;
+    background: var(--panel); border-left: 1px solid var(--border); padding: 18px;
+  }
+  h1 { font-size: 18px; margin: 0 0 2px; letter-spacing: .5px; }
+  .sub { color: var(--muted); font-size: 12px; margin-bottom: 18px; }
+  .ctl { margin-bottom: 16px; }
+  .ctl label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .4px; }
+  input[type=range] { width: 100%; }
+  select { width: 100%; background: #0d1117; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 7px; }
+  .monthlabel { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .legend { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+  .legend .bar { flex: 1; height: 10px; border-radius: 5px;
+    background: linear-gradient(90deg, #e03131, #f2a54a, #2b2f36, #63b3ed, #2f9e44); }
+  .legend span { font-size: 11px; color: var(--muted); }
+
+  .card { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-top: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 2px; }
+  .card .iso { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+  .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin: 6px 0 12px; }
+  .kv div { font-size: 12px; }
+  .kv b { display: block; font-size: 16px; font-variant-numeric: tabular-nums; }
+  .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .tier-A { background: #1a3a1f; color: #63e08a; }
+  .tier-B { background: #3a331a; color: #e0c963; }
+  .tier-C { background: #2a2f36; color: #8b949e; }
+  .flag-decline { background: #3a1a1a; color: #ff7b7b; }
+  .flag-surge   { background: #1a2a3a; color: #7bb8ff; }
+  .empty { color: var(--muted); font-size: 13px; margin-top: 14px; }
+  svg text { fill: var(--muted); font-size: 10px; }
+  .movers { margin-top: 6px; }
+  .movers .row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--border); cursor: pointer; font-size: 12px; }
+  .movers .row:hover { color: #fff; }
+  .movers .z { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .foot { color: var(--muted); font-size: 11px; margin-top: 18px; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<aside id="side">
+  <h1>LUMEN</h1>
+  <div class="sub">District nighttime-lights activity index</div>
+
+  <div class="ctl">
+    <label>Month</label>
+    <div class="monthlabel" id="monthLabel">—</div>
+    <input type="range" id="monthSlider" min="0" max="0" value="0" />
+  </div>
+
+  <div class="ctl">
+    <label>Color = anomaly z (vs district's own seasonal baseline)</label>
+    <div class="legend">
+      <span id="zlo">−</span>
+      <div class="bar"></div>
+      <span id="zhi">+</span>
+    </div>
+  </div>
+
+  <div class="ctl">
+    <label>Country filter</label>
+    <select id="isoFilter"><option value="">All countries</option></select>
+  </div>
+
+  <div class="ctl">
+    <label>Tier</label>
+    <select id="tierFilter">
+      <option value="AB">A + B only (reliable)</option>
+      <option value="all">All (include tier C)</option>
+    </select>
+  </div>
+
+  <div id="detail">
+    <div class="empty">Click a district on the map to inspect its history.</div>
+  </div>
+
+  <div class="ctl" style="margin-top:18px">
+    <label>Biggest movers this month</label>
+    <div class="movers" id="movers"></div>
+  </div>
+
+  <div class="foot" id="foot"></div>
+</aside>
+
+<script>
+const API = "";
+let META, MONTHS, MAP, LAYER, CURRENT = {};
+
+// Diverging red→grey→green ramp keyed to z, clamped to the meta z-range.
+function colorForZ(z, lo, hi) {
+  if (z === null || z === undefined || Number.isNaN(z)) return "#3a3f46";
+  const mid = 0;
+  let t;
+  if (z <= mid) t = Math.max(-1, (z - mid) / Math.abs(lo - mid || 1)); // -1..0
+  else          t =  Math.min( 1, (z - mid) / Math.abs(hi - mid || 1)); //  0..1
+  const red = [224, 49, 49], grey = [80, 86, 94], green = [47, 158, 68];
+  let c;
+  if (t < 0) c = lerp(grey, red, -t);
+  else       c = lerp(grey, green, t);
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+function lerp(a, b, t) { return a.map((v, i) => Math.round(v + (b[i] - v) * t)); }
+function fmt(x, d = 2) { return (x === null || x === undefined || Number.isNaN(x)) ? "—" : Number(x).toFixed(d); }
+
+async function boot() {
+  META = await (await fetch(`${API}/api/meta`)).json();
+  MONTHS = META.months;
+  document.getElementById("zlo").textContent = META.z_lo;
+  document.getElementById("zhi").textContent = "+" + META.z_hi;
+  document.getElementById("foot").textContent =
+    `${META.n_districts} districts · ${MONTHS.length} months · z clamped to [${META.z_lo}, ${META.z_hi}]`;
+
+  const iso = document.getElementById("isoFilter");
+  META.iso3.forEach(c => { const o = document.createElement("option"); o.value = o.textContent = c; iso.appendChild(o); });
+
+  MAP = L.map("map", { worldCopyJump: true, minZoom: 2 }).setView([20, 10], 3);
+  L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png", {
+    attribution: "&copy; OpenStreetMap &copy; CARTO", subdomains: "abcd", maxZoom: 12,
+  }).addTo(MAP);
+
+  const slider = document.getElementById("monthSlider");
+  slider.max = MONTHS.length - 1;
+  slider.value = MONTHS.length - 1;
+  slider.addEventListener("input", () => render(MONTHS[+slider.value]));
+  iso.addEventListener("change", () => applyStyle());
+  document.getElementById("tierFilter").addEventListener("change", () => applyStyle());
+
+  render(MONTHS[MONTHS.length - 1]);
+}
+
+async function render(month) {
+  document.getElementById("monthLabel").textContent = month;
+  const fc = await (await fetch(`${API}/api/geojson?month=${month}`)).json();
+  CURRENT = { month, features: fc.features };
+  if (LAYER) MAP.removeLayer(LAYER);
+  LAYER = L.geoJSON(fc, {
+    style: styleFn,
+    onEachFeature: (f, layer) => {
+      const p = f.properties;
+      layer.bindTooltip(`${p.name}<br>z ${fmt(p.z)} · tier ${p.tier}${p.flag ? " · " + p.flag : ""}`,
+                        { sticky: true });
+      layer.on("click", () => showDetail(p.id));
+    },
+  }).addTo(MAP);
+  applyStyle();
+  buildMovers();
+}
+
+function passesFilter(p) {
+  const iso = document.getElementById("isoFilter").value;
+  const tier = document.getElementById("tierFilter").value;
+  if (iso && p.iso3 !== iso) return false;
+  if (tier === "AB" && p.tier === "C") return false;
+  return true;
+}
+
+function styleFn(f) {
+  const p = f.properties;
+  const shown = passesFilter(p);
+  const isC = p.tier === "C";
+  return {
+    weight: 1, color: "#0d1117",
+    fillColor: isC ? "#2a2f36" : colorForZ(p.z, META.z_lo, META.z_hi),
+    fillOpacity: shown ? (isC ? 0.25 : 0.85) : 0.04,
+  };
+}
+
+function applyStyle() {
+  if (LAYER) LAYER.setStyle(styleFn);
+  buildMovers();
+}
+
+function buildMovers() {
+  const rows = (CURRENT.features || [])
+    .map(f => f.properties)
+    .filter(p => passesFilter(p) && p.tier !== "C" && p.z !== null)
+    .sort((a, b) => Math.abs(b.z) - Math.abs(a.z))
+    .slice(0, 8);
+  const el = document.getElementById("movers");
+  el.innerHTML = rows.length ? "" : `<div class="empty">No scored districts.</div>`;
+  rows.forEach(p => {
+    const d = document.createElement("div");
+    d.className = "row";
+    const col = p.z < 0 ? "var(--down)" : "var(--up)";
+    d.innerHTML = `<span>${p.name}</span><span class="z" style="color:${col}">${p.z > 0 ? "+" : ""}${fmt(p.z, 1)}</span>`;
+    d.onclick = () => showDetail(p.id);
+    el.appendChild(d);
+  });
+}
+
+async function showDetail(id) {
+  const s = await (await fetch(`${API}/api/series?id=${encodeURIComponent(id)}`)).json();
+  const cur = (CURRENT.features.find(f => f.properties.id === id) || {}).properties || {};
+  const el = document.getElementById("detail");
+  const flagBadge = cur.flag
+    ? `<span class="badge ${cur.flag.includes("decline") ? "flag-decline" : "flag-surge"}">${cur.flag.replace("_", " ")}</span>`
+    : "";
+  el.innerHTML = `
+    <div class="card">
+      <h2>${s.name || id}</h2>
+      <div class="iso">${s.iso3 || ""} · ${id}</div>
+      <div class="kv">
+        <div>z (anomaly)<b style="color:${(cur.z ?? 0) < 0 ? 'var(--down)' : 'var(--up)'}">${fmt(cur.z, 2)}</b></div>
+        <div>z 3-month<b>${fmt(cur.z_3m, 2)}</b></div>
+        <div>YoY (log)<b>${fmt(cur.yoy_log, 2)}</b></div>
+        <div>SOL<b>${cur.sol === null || cur.sol === undefined ? "—" : Math.round(cur.sol).toLocaleString()}</b></div>
+      </div>
+      <div><span class="badge tier-${cur.tier}">tier ${cur.tier}</span> ${flagBadge}</div>
+      ${sparkline(s.points)}
+    </div>`;
+}
+
+function sparkline(points) {
+  const pts = points.filter(p => p.z !== null);
+  if (pts.length < 2) return `<div class="empty" style="margin-top:12px">Not enough scored months to chart.</div>`;
+  const W = 300, H = 90, PAD = 6;
+  const zs = pts.map(p => p.z);
+  const lo = Math.min(-2, ...zs), hi = Math.max(2, ...zs);
+  const x = i => PAD + (i / (pts.length - 1)) * (W - 2 * PAD);
+  const y = z => H - PAD - ((z - lo) / (hi - lo)) * (H - 2 * PAD);
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.z).toFixed(1)}`).join(" ");
+  const zero = y(0);
+  const dots = pts.map((p, i) =>
+    `<circle cx="${x(i).toFixed(1)}" cy="${y(p.z).toFixed(1)}" r="${p.flag ? 3.2 : 0}"
+       fill="${p.z < 0 ? '#e03131' : '#2f9e44'}"/>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="margin-top:12px">
+    <line x1="${PAD}" y1="${zero}" x2="${W - PAD}" y2="${zero}" stroke="#30363d" stroke-dasharray="3 3"/>
+    <path d="${line}" fill="none" stroke="#63b3ed" stroke-width="1.6"/>
+    ${dots}
+    <text x="${PAD}" y="12">z over time (dots = flagged months)</text>
+  </svg>`;
+}
+
+boot().catch(e => {
+  document.getElementById("side").innerHTML =
+    `<h1>LUMEN</h1><div class="empty">Failed to load: ${e}. Is the server running and data generated?</div>`;
+});
+</script>
+</body>
+</html>

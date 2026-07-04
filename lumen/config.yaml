@@ -1,0 +1,14 @@
+# LUMEN configuration. Anything omitted falls back to defaults in src/lumen/config.py.
+data_dir: ./data
+
+eog_config: vcmslcfg        # stray-light corrected (global coverage); vcmcfg = stricter
+noise_floor: 0.5            # nW/cm2/sr
+lit_threshold: 0.5
+min_cf_cvg: 1
+flare_buffer_km: 5.0
+
+min_valid_frac: 0.6
+min_lit_frac: 0.005
+baseline_min_obs: 3
+z_flag: 2.0
+mad_floor: 0.02
