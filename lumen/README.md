@@ -14,6 +14,7 @@ It runs end-to-end on a single cheap VPS — no cloud bill, no PostGIS.
 
 - [What it produces](#what-it-produces)
 - [See it in 30 seconds (no account, no downloads)](#see-it-in-30-seconds-no-account-no-downloads)
+- [Analytics: event studies & GDP nowcast](#analytics-event-studies--gdp-nowcast)
 - [Install](#install)
 - [Full pipeline (real data)](#full-pipeline-real-data)
 - [CLI reference](#cli-reference)
@@ -54,7 +55,36 @@ lumen demo                    # synthetic panel + district boundaries
 lumen serve                   # http://127.0.0.1:8000
 ```
 
-The dashboard is a Leaflet choropleth of districts colored by anomaly `z`, with a month slider, country/tier filters, a biggest-movers list, and a per-district `z` time series. It reads the **exact same** `activity_panel.parquet` + `boundaries.parquet` the real pipeline produces — so once you run the real pipeline, `lumen serve` shows real data with zero changes.
+The dashboard has three tabs. **Map** is a Leaflet choropleth of regions colored by anomaly `z`, with a month slider, country/tier filters, a biggest-movers list, and a per-region `z` time series. **Event study** and **Nowcast** are described below. Everything reads the **exact same** `activity_panel.parquet` + `boundaries.parquet` the real pipeline produces — so once you run the real pipeline, the dashboard shows real data with zero changes.
+
+The demo panel is West-Africa-focused (Nigerian ADM1 states + ECOWAS countries) so the analytics have something to work on.
+
+---
+
+## Analytics: event studies & GDP nowcast
+
+Two analyst-facing tools sit on top of the panel. Both are in the dashboard and on the CLI.
+
+### Event study — how did activity respond to a policy shock?
+
+A curated catalog of dated West-African shocks (naira float, fuel-subsidy removal, the Niger coup / ECOWAS sanctions, AfCFTA milestones, the 2019 border closure) with a **difference-in-differences** estimator: the change in mean activity `z` across the event window in treated regions, minus the same change in ECOWAS control regions — so common seasonal and continental drift cancels out.
+
+```bash
+lumen events                       # list the catalog
+lumen events naira_float_2023      # DiD + per-region breakdown
+lumen events afcfta_trading_2021 --pre 6 --post 12
+```
+
+### GDP nowcast — publish before the official statistics
+
+A **rolling-origin backtest**: for each year, the model is fit only on prior years, then used to nowcast that year's GDP growth from lights growth. Reported correlation, RMSE, and directional hit-rate are strictly **out-of-sample** — the numbers an investor actually asks for. Feed it any `iso3,year,gdp` CSV (World Bank WDI at country level, or NBS state GDP at ADM1).
+
+```bash
+lumen nowcast data/out/demo_gdp.csv           # country-level (iso3)
+lumen nowcast nga_state_gdp.csv --level id     # region-level, if the CSV keys on region id
+```
+
+> **On credibility:** the demo generates *synthetic* lights and a GDP series derived from them, so its correlations are a mechanical recovery, not evidence — the dashboard labels this loudly and you should never quote demo numbers. The whole point is that the machinery is ready; point it at real VIIRS + real released GDP and the same commands produce genuine, quotable backtests. See [`lumen validate`](#cli-reference) for the underlying lights-vs-GDP elasticity check.
 
 ---
 
@@ -77,18 +107,42 @@ pip install -e .
 
 ## Full pipeline (real data)
 
-Three one-time setup steps:
+LUMEN has two interchangeable satellite sources. **Black Marble is the recommended default** — EOG closed public registration and license-gated its flare catalog in 2025.
 
-1. **EOG account** (free) — register at <https://eogdata.mines.edu/products/register/> and put the credentials in `.env` (`cp .env.example .env`). The downloader authenticates via EOG's published OIDC flow; if it 401s, EOG rotated the client secret — grab the new one from their download docs and set `EOG_CLIENT_SECRET`.
-2. **Boundaries** — download the geoBoundaries **CGAZ ADM2** GeoPackage from <https://www.geoboundaries.org> (Global Downloads → CGAZ). CC-BY licensed, safe for commercial use (GADM is not). GADM also works for research use — same command, schema auto-detected.
-3. **Flare catalog** (strongly recommended) — download EOG's global gas-flare catalog CSVs (eogdata.mines.edu → Products → Nightfire / Global Gas Flaring) into `data/raw/flares/`. Any CSV with latitude/longitude columns is picked up. Without it, every oil district — the Niger Delta above all — reads as a permanent boom.
+### Source A — NASA Black Marble (recommended)
 
-Then run:
+VNP46A3 monthly composites, already atmospheric- and lunar-corrected. Free NASA Earthdata account.
+
+1. **Earthdata token** — register at <https://urs.earthdata.nasa.gov>, then *Generate Token*. Put it in `.env` (`cp .env.example .env`) as `BLACKMARBLE_TOKEN=`.
+2. **Boundaries** — download the geoBoundaries **CGAZ ADM2** GeoPackage from <https://www.geoboundaries.org> (Global Downloads → CGAZ). CC-BY, safe for commercial use (GADM is research-only).
+3. **Flares** — any CSV with lat/lon columns in `data/raw/flares/` is masked out. Without it, oil districts (the Niger Delta above all) read as a permanent boom. A curated Nigeria/West-Africa flare-hub list ships with LUMEN — install it with `lumen seed-flares`. For production, replace it with the full EOG global flare catalog (now license-gated) or another complete coordinate set.
 
 ```bash
 lumen boundaries ~/Downloads/geoBoundariesCGAZ_ADM2.gpkg
 
-# smoke-scale first: one month, end to end
+# one month, end to end
+lumen bm-fetch 2024-04
+lumen bm-process 2024-04
+lumen index
+lumen movers
+
+# full history (fetch -> process -> delete raster as it goes)
+lumen bm-backfill 2012-04 2024-04
+lumen index
+```
+
+> Black Marble returns its data via the `blackmarblepy` package (installed automatically). The adapter fetches the `NearNadir_Composite_Snow_Free` radiance layer, mosaics it over your boundaries, and feeds the **same** mask → zonal → index pipeline as EOG — so `serve` / `events` / `nowcast` are unchanged.
+
+### Source B — EOG VIIRS (if you have an account)
+
+The original source. Public registration is currently closed and the auth realm has moved, so `lumen fetch` may need an auth-config update; use Black Marble unless you already have working EOG credentials.
+
+1. **EOG account** — credentials in `.env` as `EOG_USERNAME` / `EOG_PASSWORD`. On a 401, EOG rotated the OIDC secret — set `EOG_CLIENT_SECRET`.
+2. **Boundaries** — same CGAZ ADM2 file as above.
+3. **Flare catalog** — now behind a VIIRS Nightfire license; see Source A's flare note for the CSV workaround.
+
+```bash
+lumen boundaries ~/Downloads/geoBoundariesCGAZ_ADM2.gpkg
 lumen fetch 2026-04
 lumen process 2026-04
 lumen index
@@ -111,15 +165,23 @@ EOG publishes each month's composite ~2–4 weeks after month end, so "latest" i
 | Command | What it does |
 |---|---|
 | `lumen boundaries <path>` | Prepare admin boundaries (geoBoundaries CGAZ ADM2 GeoPackage recommended) |
+| `lumen bm-fetch <month> [--end <month>]` | Download NASA Black Marble VNP46A3 (recommended source, `YYYY-MM`) |
+| `lumen bm-process <month> [--end <month>]` | Masked zonal statistics for downloaded Black Marble months |
+| `lumen bm-backfill <start> <end>` | `bm-fetch` + `bm-process` a range, deleting rasters as it goes |
 | `lumen fetch <month> [--end <month>]` | Download EOG monthly composite tiles (`YYYY-MM`) |
-| `lumen process <month> [--end <month>]` | Masked zonal statistics for downloaded months |
-| `lumen backfill <start> <end>` | `fetch` + `process` a range, deleting raw tiles as it goes |
+| `lumen process <month> [--end <month>]` | Masked zonal statistics for downloaded EOG months |
+| `lumen backfill <start> <end>` | `fetch` + `process` an EOG range, deleting raw tiles as it goes |
 | `lumen update` | Fetch + process any months newer than the last processed one, then rebuild the index |
 | `lumen index` | Build the activity-index panel from all processed months |
 | `lumen movers [--month <m>] [--n <k>]` | Print the largest anomalies in a month (tiers A/B) |
 | `lumen validate <gdp_csv>` | Elasticity of lights growth vs GDP growth (country-year pooled OLS) |
-| `lumen demo [--years <n>]` | Generate a synthetic panel + boundaries for the dashboard |
-| `lumen serve [--host <h>] [--port <p>]` | Serve the local map dashboard |
+| `lumen coverage` | Which districts are readable at all (the addressable universe) → `coverage.csv` |
+| `lumen trends` | Multi-year log-linear trend per lit district, R²-filtered → `structural_change.csv` |
+| `lumen trajectory <name>` | One district's full monthly SOL/z history (verify a trend is real) |
+| `lumen events [<key>] [--pre <n>] [--post <n>]` | List the policy-shock catalog, or run a difference-in-differences study |
+| `lumen nowcast <gdp_csv> [--level iso3\|id]` | Rolling-origin, out-of-sample GDP-nowcast backtest |
+| `lumen demo` | Generate a West-Africa synthetic panel + boundaries + demo GDP for the dashboard |
+| `lumen serve [--host <h>] [--port <p>]` | Serve the local dashboard (map + event study + nowcast) |
 
 ---
 
@@ -156,11 +218,12 @@ No PostGIS, no cloud bill.
 
 ## Roadmap
 
-1. `lumen validate` against WDI, then against Nigerian state GDP (rerun `boundaries` + `process` at ADM1 for NGA) — that table is page one of the methodology note.
-2. Swap in NASA Black Marble VNP46A3 (atmospheric/lunar-corrected) as source #2; the interface boundary is `download.py` + `tile_paths`.
-3. Add Sentinel-5P NO₂ and MODIS NDVI as parallel monthly layers, same zonal machinery.
-4. Production dashboard: tippecanoe CGAZ → PMTiles + MapLibre in a Next.js app reading `lumen.duckdb`, static-hostable on the same VPS.
-5. Methodology note with a Zenodo DOI; versioned monthly releases.
+1. **Wire the analytics to real data.** The event-study and nowcast engines (`lumen events` / `lumen nowcast`) and dashboard are built; they run on the synthetic demo today. The remaining work is running the real EOG backfill and pointing the nowcast at released GDP — WDI at country level, then NBS Nigerian state GDP (rerun `boundaries` + `process` at ADM1 for NGA). That backtest table is page one of the methodology note.
+2. Validate the event catalog against the real satellite record — the ground-truth checks (April 2020, eastern Ukraine Feb 2022, Khartoum April 2023) plus the West-African shocks already dated in `events.py`.
+3. Swap in NASA Black Marble VNP46A3 (atmospheric/lunar-corrected) as source #2; the interface boundary is `download.py` + `tile_paths`.
+4. Add Sentinel-5P NO₂ and MODIS NDVI as parallel monthly layers, same zonal machinery.
+5. Production dashboard: tippecanoe CGAZ → PMTiles + MapLibre in a Next.js app reading `lumen.duckdb`, static-hostable on the same VPS.
+6. Methodology note with a Zenodo DOI; versioned monthly releases.
 
 ---
 

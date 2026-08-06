@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>LUMEN — activity index</title>
+<title>LUMEN — nighttime-lights activity, events & nowcast</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -11,31 +11,53 @@
 <style>
   :root {
     --bg: #0d1117; --panel: #161b22; --border: #30363d;
-    --fg: #e6edf3; --muted: #8b949e;
+    --fg: #e6edf3; --muted: #8b949e; --accent: #63b3ed;
     --up: #2f9e44; --down: #e03131;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  body { background: var(--bg); color: var(--fg); display: flex; }
-  #map { flex: 1; height: 100vh; background: #0d1117; }
-  .leaflet-container { background: #0d1117; }
+  body { background: var(--bg); color: var(--fg); }
 
-  #side {
-    width: 340px; height: 100vh; overflow-y: auto; flex: none;
-    background: var(--panel); border-left: 1px solid var(--border); padding: 18px;
-  }
-  h1 { font-size: 18px; margin: 0 0 2px; letter-spacing: .5px; }
-  .sub { color: var(--muted); font-size: 12px; margin-bottom: 18px; }
+  #banner { background: #3a2f1a; color: #e0c963; font-size: 12px; text-align: center;
+    padding: 5px; border-bottom: 1px solid #5a4a1a; letter-spacing: .3px; }
+  #banner b { color: #ffd866; }
+
+  header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px;
+    border-bottom: 1px solid var(--border); background: var(--panel); }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: 1px; }
+  header .tag { color: var(--muted); font-size: 12px; }
+  nav { margin-left: auto; display: flex; gap: 4px; }
+  nav button { background: none; border: 1px solid transparent; color: var(--muted);
+    padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  nav button.active { background: #0d1117; color: var(--fg); border-color: var(--border); }
+  nav button:hover { color: var(--fg); }
+  nav button:disabled { opacity: 0.35; cursor: not-allowed; }
+  nav button:disabled:hover { color: var(--muted); }
+
+  .view { display: none; }
+  .view.active { display: block; }
+
+  /* --- Map view --- */
+  #mapView { display: none; height: calc(100vh - 96px); }
+  #mapView.active { display: flex; }
+  #map { flex: 1; height: 100%; background: #0d1117; }
+  .leaflet-container { background: #0d1117; }
+  #side { width: 340px; overflow-y: auto; flex: none; background: var(--panel);
+    border-left: 1px solid var(--border); padding: 18px; }
+
   .ctl { margin-bottom: 16px; }
-  .ctl label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .4px; }
+  .ctl label, .fld label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px;
+    text-transform: uppercase; letter-spacing: .4px; }
   input[type=range] { width: 100%; }
-  select { width: 100%; background: #0d1117; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 7px; }
+  select { width: 100%; background: #0d1117; color: var(--fg); border: 1px solid var(--border);
+    border-radius: 6px; padding: 7px; }
   .monthlabel { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
   .legend { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
   .legend .bar { flex: 1; height: 10px; border-radius: 5px;
     background: linear-gradient(90deg, #e03131, #f2a54a, #2b2f36, #63b3ed, #2f9e44); }
   .legend span { font-size: 11px; color: var(--muted); }
+  .lbl-note { font-size: 11px; color: var(--muted); margin-top: 6px; font-style: italic; }
 
   .card { background: #0d1117; border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-top: 14px; }
   .card h2 { font-size: 15px; margin: 0 0 2px; }
@@ -51,173 +73,325 @@
   .flag-surge   { background: #1a2a3a; color: #7bb8ff; }
   .empty { color: var(--muted); font-size: 13px; margin-top: 14px; }
   svg text { fill: var(--muted); font-size: 10px; }
-  .movers { margin-top: 6px; }
-  .movers .row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--border); cursor: pointer; font-size: 12px; }
+  .movers .row { display: flex; justify-content: space-between; padding: 4px 0;
+    border-bottom: 1px solid var(--border); cursor: pointer; font-size: 12px; }
   .movers .row:hover { color: #fff; }
-  .movers .z { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .movers .z, .num { font-variant-numeric: tabular-nums; font-weight: 600; }
   .foot { color: var(--muted); font-size: 11px; margin-top: 18px; }
+
+  /* --- Report views (events / nowcast) --- */
+  .report { max-width: 1080px; margin: 0 auto; padding: 26px 24px 60px; }
+  .report h2 { font-size: 22px; margin: 0 0 4px; }
+  .report .lede { color: var(--muted); font-size: 14px; max-width: 720px; margin-bottom: 24px; }
+  .grid2 { display: grid; grid-template-columns: 320px 1fr; gap: 24px; align-items: start; }
+  .stat { border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; background: var(--panel); }
+  .stat .big { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 2px 0; }
+  .stat .lbl { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+  .statrow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 22px; }
+  .evlist { list-style: none; margin: 0; padding: 0; }
+  .evlist li { border: 1px solid var(--border); border-radius: 8px; padding: 11px 13px; margin-bottom: 8px;
+    cursor: pointer; background: var(--panel); }
+  .evlist li:hover { border-color: var(--accent); }
+  .evlist li.active { border-color: var(--accent); background: #10203a; }
+  .evlist .t { font-weight: 600; font-size: 13px; }
+  .evlist .d { color: var(--muted); font-size: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .3px; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .pos { color: var(--up); } .neg { color: var(--down); }
+  .panel-box { border: 1px solid var(--border); border-radius: 8px; padding: 16px; background: var(--panel); }
+  .cap { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .disclaimer { border: 1px solid #5a4a1a; background: #221d10; color: #e0c963; border-radius: 8px;
+    padding: 10px 14px; font-size: 12px; margin-bottom: 20px; }
 </style>
 </head>
 <body>
-<div id="map"></div>
-<aside id="side">
+<div id="banner" style="display:none"></div>
+<header>
   <h1>LUMEN</h1>
-  <div class="sub">District nighttime-lights activity index</div>
+  <span class="tag" id="tagline">district nighttime-lights activity</span>
+  <nav>
+    <button data-view="mapView" class="active">Map</button>
+    <button data-view="trendsView">Trends</button>
+    <button data-view="eventsView">Event study</button>
+    <button data-view="nowcastView">Nowcast</button>
+  </nav>
+</header>
 
-  <div class="ctl">
-    <label>Month</label>
-    <div class="monthlabel" id="monthLabel">—</div>
-    <input type="range" id="monthSlider" min="0" max="0" value="0" />
+<!-- MAP -->
+<section id="mapView" class="view active">
+  <div id="map"></div>
+  <aside id="side">
+    <div class="ctl">
+      <label>Month</label>
+      <div class="monthlabel" id="monthLabel">—</div>
+      <input type="range" id="monthSlider" min="0" max="0" value="0" />
+    </div>
+    <div class="ctl">
+      <label>Color mode</label>
+      <select id="colorMode">
+        <option value="sol">Brightness (sum of lights)</option>
+        <option value="z">Anomaly z (needs multi-year history)</option>
+      </select>
+    </div>
+    <div class="ctl">
+      <div class="legend" id="legendZ" style="display:none">
+        <span id="zlo">−</span><div class="bar"></div><span id="zhi">+</span></div>
+      <div class="legend" id="legendSol">
+        <span>dark</span>
+        <div class="bar" style="background:linear-gradient(90deg,#10233a,#1f6fb0,#63b3ed,#f2e18a,#fff6c8)"></div>
+        <span>bright</span></div>
+      <div class="lbl-note" id="modeNote"></div>
+    </div>
+    <div class="ctl">
+      <label>Country filter</label>
+      <select id="isoFilter"><option value="">All countries</option></select>
+    </div>
+    <div class="ctl">
+      <label>Tier</label>
+      <select id="tierFilter">
+        <option value="all">All districts (default)</option>
+        <option value="AB">Highlight A + B only (reliable)</option>
+      </select>
+    </div>
+    <div id="detail"><div class="empty">Click a region on the map to inspect its history.</div></div>
+    <div class="ctl" style="margin-top:18px">
+      <label>Biggest movers this month</label>
+      <div class="movers" id="movers"></div>
+    </div>
+    <div class="foot" id="foot"></div>
+  </aside>
+</section>
+
+<!-- TRENDS -->
+<section id="trendsView" class="view">
+  <div class="report">
+    <h2>Structural change — multi-year district trends</h2>
+    <p class="lede">The signal that holds up at district level: not noisy single months, but
+      multi-year trends in places nightlights can actually read. Each district's annual activity
+      is fit with a log-linear trend; <b>R²</b> flags whether it's a real trend or just volatility.
+      Ranked by total modelled change over the span.</p>
+    <div id="trendsBody"><div class="empty">Loading…</div></div>
   </div>
+</section>
 
-  <div class="ctl">
-    <label>Color = anomaly z (vs district's own seasonal baseline)</label>
-    <div class="legend">
-      <span id="zlo">−</span>
-      <div class="bar"></div>
-      <span id="zhi">+</span>
+<!-- EVENT STUDY -->
+<section id="eventsView" class="view">
+  <div class="report">
+    <h2>Policy-shock event studies</h2>
+    <p class="lede">How did regional activity respond to a policy shock? Each estimate is a
+      difference-in-differences: the change in mean activity <b>z</b> across the event window in
+      treated regions, minus the same change in ECOWAS control regions — so common seasonal and
+      continental drift cancels out. Pick an event.</p>
+    <div id="evDisclaimer"></div>
+    <div class="grid2">
+      <ul class="evlist" id="evList"></ul>
+      <div id="evDetail"><div class="empty">Select an event.</div></div>
     </div>
   </div>
+</section>
 
-  <div class="ctl">
-    <label>Country filter</label>
-    <select id="isoFilter"><option value="">All countries</option></select>
+<!-- NOWCAST -->
+<section id="nowcastView" class="view">
+  <div class="report">
+    <h2>GDP nowcast — out-of-sample backtest</h2>
+    <p class="lede">A rolling-origin backtest: for each year, the model is fit only on prior years,
+      then used to nowcast that year's GDP growth from lights growth. Reported metrics are strictly
+      out-of-sample — the number an investor would ask for.</p>
+    <div id="nowDisclaimer"></div>
+    <div id="nowBody"><div class="empty">Loading…</div></div>
   </div>
-
-  <div class="ctl">
-    <label>Tier</label>
-    <select id="tierFilter">
-      <option value="AB">A + B only (reliable)</option>
-      <option value="all">All (include tier C)</option>
-    </select>
-  </div>
-
-  <div id="detail">
-    <div class="empty">Click a district on the map to inspect its history.</div>
-  </div>
-
-  <div class="ctl" style="margin-top:18px">
-    <label>Biggest movers this month</label>
-    <div class="movers" id="movers"></div>
-  </div>
-
-  <div class="foot" id="foot"></div>
-</aside>
+</section>
 
 <script>
 const API = "";
-let META, MONTHS, MAP, LAYER, CURRENT = {};
+let META, MONTHS, MAP, LAYER, CURRENT = {}, MAP_READY = false;
+let COLOR_MODE = "sol";          // 'sol' (brightness) or 'z' (anomaly)
+let SOL_MAX = 1;                 // log-domain top, set per rendered month
 
-// Diverging red→grey→green ramp keyed to z, clamped to the meta z-range.
+function fmt(x, d = 2) { return (x === null || x === undefined || Number.isNaN(x)) ? "—" : Number(x).toFixed(d); }
+function signClass(x) { return x < 0 ? "neg" : "pos"; }
+function lerp(a, b, t) { return a.map((v, i) => Math.round(v + (b[i] - v) * t)); }
+
 function colorForZ(z, lo, hi) {
   if (z === null || z === undefined || Number.isNaN(z)) return "#3a3f46";
-  const mid = 0;
-  let t;
-  if (z <= mid) t = Math.max(-1, (z - mid) / Math.abs(lo - mid || 1)); // -1..0
-  else          t =  Math.min( 1, (z - mid) / Math.abs(hi - mid || 1)); //  0..1
+  let t = z <= 0 ? Math.max(-1, z / Math.abs(lo || 1)) : Math.min(1, z / Math.abs(hi || 1));
   const red = [224, 49, 49], grey = [80, 86, 94], green = [47, 158, 68];
-  let c;
-  if (t < 0) c = lerp(grey, red, -t);
-  else       c = lerp(grey, green, t);
+  const c = t < 0 ? lerp(grey, red, -t) : lerp(grey, green, t);
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
-function lerp(a, b, t) { return a.map((v, i) => Math.round(v + (b[i] - v) * t)); }
-function fmt(x, d = 2) { return (x === null || x === undefined || Number.isNaN(x)) ? "—" : Number(x).toFixed(d); }
 
+// Brightness ramp on a log scale (sol spans orders of magnitude). Works with a
+// single month - no baseline needed - so it's the sensible default for thin data.
+function colorForSol(sol) {
+  if (sol === null || sol === undefined || sol <= 0) return "#0f1520";
+  const t = Math.min(1, Math.log1p(sol) / Math.log1p(SOL_MAX || 1));
+  const stops = [[16,35,58],[31,111,176],[99,179,237],[242,225,138],[255,246,200]];
+  const seg = Math.min(stops.length - 2, Math.floor(t * (stops.length - 1)));
+  const local = t * (stops.length - 1) - seg;
+  const c = lerp(stops[seg], stops[seg + 1], local);
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+
+function fillColor(p) {
+  if (COLOR_MODE === "sol") return colorForSol(p.sol);
+  return p.tier === "C" ? "#2a2f36" : colorForZ(p.z, META.z_lo, META.z_hi);
+}
+
+// ---- tab routing ----
+document.querySelectorAll("nav button").forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll("nav button").forEach(x => x.classList.remove("active"));
+    document.querySelectorAll(".view").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    document.getElementById(b.dataset.view).classList.add("active");
+    if (b.dataset.view === "mapView" && MAP) setTimeout(() => MAP.invalidateSize(), 50);
+    if (b.dataset.view === "trendsView") loadTrends();
+    if (b.dataset.view === "eventsView") loadEvents();
+    if (b.dataset.view === "nowcastView") loadNowcast();
+  };
+});
+
+// ---- boot ----
 async function boot() {
   META = await (await fetch(`${API}/api/meta`)).json();
   MONTHS = META.months;
+  if (META.is_demo) {
+    const b = document.getElementById("banner");
+    b.style.display = "block";
+    b.innerHTML = `<b>SYNTHETIC DEMO DATA</b> — figures are fabricated to demonstrate the machinery. ` +
+      `Do not quote. Run the real EOG pipeline for genuine numbers.`;
+  }
   document.getElementById("zlo").textContent = META.z_lo;
   document.getElementById("zhi").textContent = "+" + META.z_hi;
   document.getElementById("foot").textContent =
-    `${META.n_districts} districts · ${MONTHS.length} months · z clamped to [${META.z_lo}, ${META.z_hi}]`;
-
+    `${META.n_districts} regions · ${MONTHS.length} months · z clamped to [${META.z_lo}, ${META.z_hi}]`;
   const iso = document.getElementById("isoFilter");
   META.iso3.forEach(c => { const o = document.createElement("option"); o.value = o.textContent = c; iso.appendChild(o); });
+  gateTabs();
+  initMap();
+}
 
-  MAP = L.map("map", { worldCopyJump: true, minZoom: 2 }).setView([20, 10], 3);
+// Disable tabs whose analysis isn't valid for the loaded data, with a reason,
+// so the UI never shows a broken/empty study as if it were real.
+function gateTabs() {
+  const caps = META.capabilities || { map: true, events: true, nowcast: true };
+  const reasons = {
+    trendsView: "Needs at least 3 years of data to fit a trend.",
+    eventsView: "Needs control countries (>1 country in the panel) for the difference-in-differences. This panel is single-country.",
+    nowcastView: "Needs a GDP series (data/out/*_gdp.csv). None loaded.",
+  };
+  const capKey = { trendsView: "trends", eventsView: "events", nowcastView: "nowcast" };
+  document.querySelectorAll("nav button").forEach(b => {
+    const v = b.dataset.view;
+    if (capKey[v] && !caps[capKey[v]]) {
+      b.disabled = true;
+      b.title = reasons[v];
+      b.textContent += " —";
+    }
+  });
+}
+
+// ---- map ----
+function initMap() {
+  MAP = L.map("map", { worldCopyJump: true, minZoom: 2 });
   L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png", {
     attribution: "&copy; OpenStreetMap &copy; CARTO", subdomains: "abcd", maxZoom: 12,
   }).addTo(MAP);
-
+  // Fit to the data's own extent (one country or the whole world) with a small pad.
+  if (META.bounds) MAP.fitBounds(META.bounds, { padding: [20, 20] });
+  else MAP.setView([9, 2], 4);
+  MAP_READY = true;
   const slider = document.getElementById("monthSlider");
-  slider.max = MONTHS.length - 1;
-  slider.value = MONTHS.length - 1;
-  slider.addEventListener("input", () => render(MONTHS[+slider.value]));
-  iso.addEventListener("change", () => applyStyle());
-  document.getElementById("tierFilter").addEventListener("change", () => applyStyle());
-
-  render(MONTHS[MONTHS.length - 1]);
+  slider.max = MONTHS.length - 1; slider.value = MONTHS.length - 1;
+  slider.addEventListener("input", () => renderMap(MONTHS[+slider.value]));
+  document.getElementById("isoFilter").addEventListener("change", applyStyle);
+  document.getElementById("tierFilter").addEventListener("change", applyStyle);
+  document.getElementById("colorMode").addEventListener("change", (e) => {
+    COLOR_MODE = e.target.value; updateLegend(); applyStyle();
+  });
+  updateLegend();
+  renderMap(MONTHS[MONTHS.length - 1]);
 }
 
-async function render(month) {
+function updateLegend() {
+  const z = COLOR_MODE === "z";
+  document.getElementById("legendZ").style.display = z ? "flex" : "none";
+  document.getElementById("legendSol").style.display = z ? "none" : "flex";
+  document.getElementById("tierFilter").parentElement.style.opacity = z ? 1 : 0.4;
+  document.getElementById("modeNote").textContent = z
+    ? "z = this month vs the region's own history for this calendar month. Needs several years; grey = unscored."
+    : "Total nighttime brightness this month. Meaningful with a single month.";
+}
+
+async function renderMap(month) {
   document.getElementById("monthLabel").textContent = month;
   const fc = await (await fetch(`${API}/api/geojson?month=${month}`)).json();
   CURRENT = { month, features: fc.features };
+  // log-domain top for the brightness ramp, per month
+  SOL_MAX = Math.max(1, ...fc.features.map(f => f.properties.sol || 0));
   if (LAYER) MAP.removeLayer(LAYER);
   LAYER = L.geoJSON(fc, {
     style: styleFn,
     onEachFeature: (f, layer) => {
       const p = f.properties;
-      layer.bindTooltip(`${p.name}<br>z ${fmt(p.z)} · tier ${p.tier}${p.flag ? " · " + p.flag : ""}`,
-                        { sticky: true });
+      const sol = p.sol == null ? "—" : Math.round(p.sol).toLocaleString();
+      layer.bindTooltip(`${p.name}<br>SOL ${sol} · z ${fmt(p.z)} · tier ${p.tier}${p.flag ? " · " + p.flag : ""}`, { sticky: true });
       layer.on("click", () => showDetail(p.id));
     },
   }).addTo(MAP);
-  applyStyle();
-  buildMovers();
+  applyStyle(); buildMovers();
 }
 
 function passesFilter(p) {
   const iso = document.getElementById("isoFilter").value;
-  const tier = document.getElementById("tierFilter").value;
   if (iso && p.iso3 !== iso) return false;
-  if (tier === "AB" && p.tier === "C") return false;
+  // Tier filter only applies to anomaly mode; brightness is valid at any tier.
+  if (COLOR_MODE === "z" && document.getElementById("tierFilter").value === "AB" && p.tier === "C")
+    return false;
   return true;
 }
-
 function styleFn(f) {
-  const p = f.properties;
-  const shown = passesFilter(p);
-  const isC = p.tier === "C";
-  return {
-    weight: 1, color: "#0d1117",
-    fillColor: isC ? "#2a2f36" : colorForZ(p.z, META.z_lo, META.z_hi),
-    fillOpacity: shown ? (isC ? 0.25 : 0.85) : 0.04,
-  };
+  const p = f.properties, shown = passesFilter(p);
+  const dim = COLOR_MODE === "z" && p.tier === "C";
+  // Every district stays visible. Filtered-out or low-confidence ones are muted
+  // (greyed, thin outline) rather than made transparent, so no LGA disappears.
+  if (!shown) return { weight: 0.5, color: "#3a3f46", fillColor: "#20262e", fillOpacity: 0.5 };
+  return { weight: 0.6, color: "#0d1117",
+    fillColor: fillColor(p),
+    fillOpacity: dim ? 0.45 : 0.9 };
 }
-
-function applyStyle() {
-  if (LAYER) LAYER.setStyle(styleFn);
-  buildMovers();
-}
+function applyStyle() { if (LAYER) LAYER.setStyle(styleFn); buildMovers(); }
 
 function buildMovers() {
-  const rows = (CURRENT.features || [])
-    .map(f => f.properties)
-    .filter(p => passesFilter(p) && p.tier !== "C" && p.z !== null)
-    .sort((a, b) => Math.abs(b.z) - Math.abs(a.z))
-    .slice(0, 8);
+  const sol = COLOR_MODE === "sol";
+  const label = document.querySelector("#movers").previousElementSibling;
+  if (label) label.textContent = sol ? "Brightest regions this month" : "Biggest movers this month";
+  const rows = (CURRENT.features || []).map(f => f.properties)
+    .filter(p => passesFilter(p) && (sol ? (p.sol > 0) : (p.tier !== "C" && p.z !== null)))
+    .sort((a, b) => sol ? (b.sol - a.sol) : (Math.abs(b.z) - Math.abs(a.z))).slice(0, 8);
   const el = document.getElementById("movers");
-  el.innerHTML = rows.length ? "" : `<div class="empty">No scored districts.</div>`;
+  el.innerHTML = rows.length ? "" : `<div class="empty">${sol ? "No lit regions." : "No scored regions (needs multi-year history)."}</div>`;
   rows.forEach(p => {
-    const d = document.createElement("div");
-    d.className = "row";
-    const col = p.z < 0 ? "var(--down)" : "var(--up)";
-    d.innerHTML = `<span>${p.name}</span><span class="z" style="color:${col}">${p.z > 0 ? "+" : ""}${fmt(p.z, 1)}</span>`;
-    d.onclick = () => showDetail(p.id);
-    el.appendChild(d);
+    const d = document.createElement("div"); d.className = "row";
+    let val;
+    if (sol) val = `<span class="z">${Math.round(p.sol).toLocaleString()}</span>`;
+    else {
+      const col = p.z < 0 ? "var(--down)" : "var(--up)";
+      val = `<span class="z" style="color:${col}">${p.z > 0 ? "+" : ""}${fmt(p.z, 1)}</span>`;
+    }
+    d.innerHTML = `<span>${p.name}</span>${val}`;
+    d.onclick = () => showDetail(p.id); el.appendChild(d);
   });
 }
 
 async function showDetail(id) {
   const s = await (await fetch(`${API}/api/series?id=${encodeURIComponent(id)}`)).json();
   const cur = (CURRENT.features.find(f => f.properties.id === id) || {}).properties || {};
-  const el = document.getElementById("detail");
-  const flagBadge = cur.flag
-    ? `<span class="badge ${cur.flag.includes("decline") ? "flag-decline" : "flag-surge"}">${cur.flag.replace("_", " ")}</span>`
-    : "";
-  el.innerHTML = `
+  const flag = cur.flag
+    ? `<span class="badge ${cur.flag.includes("decline") ? "flag-decline" : "flag-surge"}">${cur.flag.replace("_", " ")}</span>` : "";
+  document.getElementById("detail").innerHTML = `
     <div class="card">
       <h2>${s.name || id}</h2>
       <div class="iso">${s.iso3 || ""} · ${id}</div>
@@ -225,37 +399,253 @@ async function showDetail(id) {
         <div>z (anomaly)<b style="color:${(cur.z ?? 0) < 0 ? 'var(--down)' : 'var(--up)'}">${fmt(cur.z, 2)}</b></div>
         <div>z 3-month<b>${fmt(cur.z_3m, 2)}</b></div>
         <div>YoY (log)<b>${fmt(cur.yoy_log, 2)}</b></div>
-        <div>SOL<b>${cur.sol === null || cur.sol === undefined ? "—" : Math.round(cur.sol).toLocaleString()}</b></div>
+        <div>SOL<b>${cur.sol == null ? "—" : Math.round(cur.sol).toLocaleString()}</b></div>
       </div>
-      <div><span class="badge tier-${cur.tier}">tier ${cur.tier}</span> ${flagBadge}</div>
-      ${sparkline(s.points)}
+      <div><span class="badge tier-${cur.tier}">tier ${cur.tier}</span> ${flag}</div>
+      ${sparkline(s.points.map(p => ({ x: p.month, y: p.z, mark: !!p.flag })), "z over time (dots = flagged months)")}
     </div>`;
 }
 
-function sparkline(points) {
-  const pts = points.filter(p => p.z !== null);
-  if (pts.length < 2) return `<div class="empty" style="margin-top:12px">Not enough scored months to chart.</div>`;
-  const W = 300, H = 90, PAD = 6;
-  const zs = pts.map(p => p.z);
-  const lo = Math.min(-2, ...zs), hi = Math.max(2, ...zs);
+// generic sparkline over [{x,y,mark}]
+function sparkline(pts, caption, opts = {}) {
+  pts = pts.filter(p => p.y !== null && p.y !== undefined);
+  if (pts.length < 2) return `<div class="empty" style="margin-top:12px">Not enough data to chart.</div>`;
+  const W = opts.w || 300, H = opts.h || 90, PAD = 6;
+  const ys = pts.map(p => p.y);
+  const lo = Math.min(opts.lo ?? -2, ...ys), hi = Math.max(opts.hi ?? 2, ...ys);
   const x = i => PAD + (i / (pts.length - 1)) * (W - 2 * PAD);
-  const y = z => H - PAD - ((z - lo) / (hi - lo)) * (H - 2 * PAD);
-  const line = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.z).toFixed(1)}`).join(" ");
-  const zero = y(0);
-  const dots = pts.map((p, i) =>
-    `<circle cx="${x(i).toFixed(1)}" cy="${y(p.z).toFixed(1)}" r="${p.flag ? 3.2 : 0}"
-       fill="${p.z < 0 ? '#e03131' : '#2f9e44'}"/>`).join("");
+  const y = v => H - PAD - ((v - lo) / (hi - lo || 1)) * (H - 2 * PAD);
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.y).toFixed(1)}`).join(" ");
+  const dots = pts.map((p, i) => p.mark
+    ? `<circle cx="${x(i).toFixed(1)}" cy="${y(p.y).toFixed(1)}" r="3.2" fill="${p.y < 0 ? '#e03131' : '#2f9e44'}"/>` : "").join("");
+  const zeroY = (lo < 0 && hi > 0) ? y(0) : null;
+  const vline = opts.markIndex != null
+    ? `<line x1="${x(opts.markIndex)}" y1="${PAD}" x2="${x(opts.markIndex)}" y2="${H - PAD}" stroke="#e0c963" stroke-dasharray="2 2" opacity="0.7"/>` : "";
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="margin-top:12px">
-    <line x1="${PAD}" y1="${zero}" x2="${W - PAD}" y2="${zero}" stroke="#30363d" stroke-dasharray="3 3"/>
-    <path d="${line}" fill="none" stroke="#63b3ed" stroke-width="1.6"/>
-    ${dots}
-    <text x="${PAD}" y="12">z over time (dots = flagged months)</text>
-  </svg>`;
+    ${zeroY != null ? `<line x1="${PAD}" y1="${zeroY}" x2="${W - PAD}" y2="${zeroY}" stroke="#30363d" stroke-dasharray="3 3"/>` : ""}
+    ${vline}<path d="${line}" fill="none" stroke="${opts.stroke || '#63b3ed'}" stroke-width="1.6"/>${dots}
+    <text x="${PAD}" y="12">${caption}</text></svg>`;
+}
+
+// ---- trends (state -> district drill-down) ----
+let TRENDS = null, TREND_STATE = null;
+async function loadTrends() {
+  if (!TRENDS) {
+    const d = await (await fetch(`${API}/api/trends`)).json();
+    if (d.error) { document.getElementById("trendsBody").innerHTML = `<div class="empty">${d.error}</div>`; return; }
+    TRENDS = d;
+  }
+  renderTrends();
+}
+
+function renderTrends() {
+  const d = TRENDS, body = document.getElementById("trendsBody");
+  const stats = `
+    <div class="statrow">
+      <div class="stat"><div class="lbl">Span</div><div class="big num">${d.y0}–${d.y1}</div>
+        <div class="lbl">log-linear annual fit</div></div>
+      <div class="stat"><div class="lbl">Districts with a trend</div><div class="big num">${d.n}</div>
+        <div class="lbl">of 774 — coverage & R² shown per row</div></div>
+      <div class="stat"><div class="lbl">Median trend</div>
+        <div class="big num ${signClass(d.median_ann_pct)}">${d.median_ann_pct > 0 ? "+" : ""}${fmt(d.median_ann_pct, 1)}%/yr</div>
+        <div class="lbl">across all districts</div></div>
+    </div>`;
+
+  // No states assigned -> flat list (run `lumen states` to enable drill-down).
+  if (!d.has_states || !d.states) {
+    const decl = d.districts.filter(x => x.r2 >= 0.5).slice(0, 12);
+    const gains = d.districts.filter(x => x.r2 >= 0.5).slice(-12).reverse();
+    body.innerHTML = stats + `<p class="cap" style="margin:-6px 0 16px">Only R²≥0.5 shown.
+      Run <code>lumen states</code> to group by state.</p>
+      <div class="grid2">${trendTable("Steadiest declines", decl, "District")}
+      ${trendTable("Steadiest gains", gains, "District")}</div>`;
+    return;
+  }
+
+  if (!TREND_STATE) {
+    // Level 1: states ranked by trend.
+    body.innerHTML = stats + `
+      <p class="cap" style="margin:-6px 0 14px">Click a state to see its districts. State trend is fit on
+        the state's aggregate activity; <b>R²</b> flags whether it's a real trend or just a volatile year.</p>
+      ${trendTable("States — click to drill in", d.states, "State", true)}`;
+    body.querySelectorAll("tr[data-state]").forEach(tr =>
+      tr.onclick = () => { TREND_STATE = tr.dataset.state; renderTrends(); });
+  } else {
+    // Level 2: the chosen state's districts.
+    const st = d.states.find(s => s.name === TREND_STATE);
+    const kids = st.districts;
+    body.innerHTML = stats + `
+      <div style="margin:-4px 0 14px; font-size:14px">
+        <a href="#" id="crumbBack" style="color:var(--accent); text-decoration:none">← All states</a>
+        <span style="color:var(--muted)"> / </span><b>${st.name}</b>
+        <span class="cap"> — state trend ${st.total_pct > 0 ? "+" : ""}${Math.round(st.total_pct)}% over ${d.y0}–${d.y1}
+        (R² ${fmt(st.r2, 2)}, ${st.n_districts} readable districts)</span>
+      </div>
+      ${trendTable(`${st.name} — districts`, kids, "District")}`;
+    body.querySelector("#crumbBack").onclick = (e) => { e.preventDefault(); TREND_STATE = null; renderTrends(); };
+  }
+}
+
+function trendTable(title, rows, unit = "District", clickable = false) {
+  if (!rows.length) return `<div class="panel-box"><b>${title}</b><div class="empty">None with a fittable trend.</div></div>`;
+  const covHead = clickable ? "LGAs read" : "months read";
+  return `<div class="panel-box"><b>${title}</b>
+    <table style="margin-top:8px"><thead><tr>
+      <th>${unit}</th><th class="n">%/yr</th><th class="n">total</th><th class="n">R²</th><th>trend</th>
+      <th class="n">${covHead}</th>
+    </tr></thead><tbody>${rows.map(x => {
+      // Coverage cell: states show readable/total LGAs; districts show % of months scored.
+      let cov, covWeak;
+      if (clickable) { cov = `${x.n_districts}/${x.total_lgas}`; covWeak = x.n_districts / x.total_lgas < 0.5; }
+      else { cov = `${Math.round(x.coverage)}%`; covWeak = x.coverage < 60; }
+      const faint = x.r2 < 0.4 || covWeak;   // low trust -> muted whole row
+      return `<tr ${clickable ? `data-state="${x.name}" style="cursor:pointer"` : ""} ${faint ? 'style="opacity:.55"' : ''}>
+      <td>${x.name}${clickable ? " ›" : ""}</td>
+      <td class="n ${signClass(x.ann_pct)}">${x.ann_pct > 0 ? "+" : ""}${fmt(x.ann_pct, 1)}</td>
+      <td class="n ${signClass(x.total_pct)}">${x.total_pct > 0 ? "+" : ""}${Math.round(x.total_pct)}%</td>
+      <td class="n" style="color:${x.r2 >= 0.5 ? 'var(--fg)' : 'var(--muted)'}">${fmt(x.r2, 2)}</td>
+      <td>${miniSpark(x.series)}</td>
+      <td class="n" style="color:${covWeak ? 'var(--down)' : 'var(--muted)'}">${cov}</td></tr>`;
+    }).join("")}</tbody></table>
+    <div class="cap">Faint rows = low confidence (R²&lt;0.4 or under-half coverage). R² and coverage shown so nothing is hidden — judge for yourself.</div></div>`;
+}
+
+function miniSpark(series) {
+  const pts = series.map(s => s.sol).filter(v => v != null);
+  if (pts.length < 2) return "";
+  const W = 60, H = 18, lo = Math.min(...pts), hi = Math.max(...pts), rng = (hi - lo) || 1;
+  const x = i => (i / (pts.length - 1)) * (W - 2) + 1;
+  const y = v => H - 1 - ((v - lo) / rng) * (H - 2);
+  const up = pts[pts.length - 1] >= pts[0];
+  const path = pts.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+  return `<svg width="${W}" height="${H}" style="vertical-align:middle">
+    <path d="${path}" fill="none" stroke="${up ? '#2f9e44' : '#e03131'}" stroke-width="1.4"/></svg>`;
+}
+
+// ---- event study ----
+let EVENTS = null, ACTIVE_EV = null;
+async function loadEvents() {
+  if (EVENTS) return;
+  EVENTS = (await (await fetch(`${API}/api/events`)).json()).events;
+  if (META.is_demo) document.getElementById("evDisclaimer").innerHTML =
+    `<div class="disclaimer">Synthetic data — responses shown are the ones baked into the demo, not observed satellite readings.</div>`;
+  const ul = document.getElementById("evList");
+  ul.innerHTML = "";
+  EVENTS.forEach(e => {
+    const li = document.createElement("li");
+    li.innerHTML = `<div class="t">${e.title}</div><div class="d">${e.date} · ${e.treated_iso3.join(", ")}</div>`;
+    li.onclick = () => selectEvent(e.key, li);
+    ul.appendChild(li);
+  });
+  if (EVENTS.length) selectEvent(EVENTS[0].key, ul.firstChild);
+}
+
+async function selectEvent(key, li) {
+  document.querySelectorAll("#evList li").forEach(x => x.classList.remove("active"));
+  if (li) li.classList.add("active");
+  ACTIVE_EV = key;
+  const el = document.getElementById("evDetail");
+  el.innerHTML = `<div class="empty">Estimating…</div>`;
+  const r = await (await fetch(`${API}/api/event?key=${key}`)).json();
+  const sig = Math.abs(r.t_stat) >= 2;
+  const center = r.timeline.treated.find(p => p.rel === 0);
+  const ci = r.timeline.treated.findIndex(p => p.rel === 0);
+  const merged = mergeTimeline(r.timeline);
+  el.innerHTML = `
+    <div class="statrow">
+      <div class="stat"><div class="lbl">DiD effect (Δz)</div>
+        <div class="big ${signClass(r.did)}">${r.did > 0 ? "+" : ""}${fmt(r.did, 2)}</div>
+        <div class="lbl">${sig ? "significant" : "not significant"} · t ${fmt(r.t_stat, 1)}</div></div>
+      <div class="stat"><div class="lbl">Treated Δz</div><div class="big num">${fmt(r.treated_delta, 2)}</div>
+        <div class="lbl">${r.n_treated} regions</div></div>
+      <div class="stat"><div class="lbl">Control Δz</div><div class="big num">${fmt(r.control_delta, 2)}</div>
+        <div class="lbl">${r.n_control} ECOWAS</div></div>
+      <div class="stat"><div class="lbl">Std. error</div><div class="big num">${fmt(r.se, 2)}</div>
+        <div class="lbl">±${r.pre}/+${r.post} mo window</div></div>
+    </div>
+    <div class="grid2">
+      <div>
+        <div class="panel-box">
+          ${sparkline(merged.treated, "treated mean z (dashed line = event)", { w: 300, h: 120, stroke: "#e03131", markIndex: ci >= 0 ? ci : null })}
+          ${sparkline(merged.control, "control mean z", { w: 300, h: 90, stroke: "#8b949e" })}
+          <div class="cap">${EVENTS.find(e => e.key === key).description}</div>
+        </div>
+      </div>
+      <div class="panel-box">
+        <table><thead><tr><th>Region</th><th>ISO</th><th class="n">z pre</th><th class="n">z post</th><th class="n">Δz</th></tr></thead>
+        <tbody>${r.regions.map(x => `<tr>
+          <td>${x.name ?? x.id}</td><td>${x.iso3}</td>
+          <td class="n">${fmt(x.z_pre)}</td><td class="n">${fmt(x.z_post)}</td>
+          <td class="n ${signClass(x.delta)}">${x.delta > 0 ? "+" : ""}${fmt(x.delta)}</td></tr>`).join("")}</tbody></table>
+        <div class="cap">Δz = mean z in the ${r.post} months from the event minus the ${r.pre} months before.</div>
+      </div>
+    </div>`;
+}
+
+function mergeTimeline(tl) {
+  const f = s => s.map(p => ({ x: p.month, y: p.z, mark: p.rel === 0 }));
+  return { treated: f(tl.treated), control: f(tl.control) };
+}
+
+// ---- nowcast ----
+let NOWCAST = null;
+async function loadNowcast() {
+  const body = document.getElementById("nowBody");
+  if (NOWCAST) return;
+  if (!META.has_gdp) {
+    body.innerHTML = `<div class="empty">No GDP series available. The demo writes one; for real use,
+      run <code>lumen nowcast &lt;gdp.csv&gt;</code> with WDI or NBS GDP.</div>`;
+    return;
+  }
+  if (META.is_demo) document.getElementById("nowDisclaimer").innerHTML =
+    `<div class="disclaimer">Synthetic data — GDP here is generated from the demo lights, so the correlation
+      is a mechanical recovery, not evidence. Real backtests use released WDI / NBS figures.</div>`;
+  const r = await (await fetch(`${API}/api/nowcast`)).json();
+  if (r.error) { body.innerHTML = `<div class="empty">${r.error}</div>`; return; }
+  NOWCAST = r;
+  const pts = r.predictions.map(p => ({ a: p.actual, p: p.predicted }));
+  body.innerHTML = `
+    <div class="statrow">
+      <div class="stat"><div class="lbl">Out-of-sample corr</div><div class="big num">${fmt(r.oos_corr, 3)}</div>
+        <div class="lbl">actual vs nowcast</div></div>
+      <div class="stat"><div class="lbl">RMSE</div><div class="big num">${fmt(r.rmse, 3)}</div><div class="lbl">log-growth</div></div>
+      <div class="stat"><div class="lbl">Directional hit-rate</div><div class="big num">${(r.hit_rate * 100).toFixed(0)}%</div>
+        <div class="lbl">sign agreement</div></div>
+      <div class="stat"><div class="lbl">Sample</div><div class="big num">${r.n_obs}</div>
+        <div class="lbl">${r.n_regions} regions · ${r.years[0]}–${r.years[1]}</div></div>
+    </div>
+    <div class="grid2">
+      <div class="panel-box">${scatter(pts)}<div class="cap">Each point is one region-year, predicted from a model
+        that never saw it. Perfect nowcasts lie on the diagonal.</div></div>
+      <div class="panel-box">
+        <table><thead><tr><th>Region</th><th>Year</th><th class="n">Actual</th><th class="n">Nowcast</th><th class="n">Error</th></tr></thead>
+        <tbody>${r.predictions.slice().sort((a,b)=>b.year-a.year || Math.abs(b.actual-b.predicted)-Math.abs(a.actual-a.predicted)).slice(0, 14)
+          .map(p => `<tr><td>${p.iso3}</td><td>${p.year}</td>
+          <td class="n ${signClass(p.actual)}">${fmt(p.actual, 3)}</td>
+          <td class="n">${fmt(p.predicted, 3)}</td>
+          <td class="n">${fmt(p.actual - p.predicted, 3)}</td></tr>`).join("")}</tbody></table>
+      </div>
+    </div>`;
+}
+
+function scatter(pts) {
+  const W = 380, H = 300, PAD = 34;
+  const all = pts.flatMap(p => [p.a, p.p]);
+  const lo = Math.min(...all), hi = Math.max(...all), span = (hi - lo) || 1;
+  const sx = v => PAD + ((v - lo) / span) * (W - 2 * PAD);
+  const sy = v => H - PAD - ((v - lo) / span) * (H - 2 * PAD);
+  const diag = `<line x1="${sx(lo)}" y1="${sy(lo)}" x2="${sx(hi)}" y2="${sy(hi)}" stroke="#30363d" stroke-dasharray="4 3"/>`;
+  const dots = pts.map(p => `<circle cx="${sx(p.p).toFixed(1)}" cy="${sy(p.a).toFixed(1)}" r="3"
+    fill="#63b3ed" opacity="0.75"/>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%">
+    ${diag}${dots}
+    <text x="${W/2 - 20}" y="${H - 6}">nowcast →</text>
+    <text x="6" y="14">actual ↑</text></svg>`;
 }
 
 boot().catch(e => {
-  document.getElementById("side").innerHTML =
-    `<h1>LUMEN</h1><div class="empty">Failed to load: ${e}. Is the server running and data generated?</div>`;
+  document.body.insertAdjacentHTML("beforeend",
+    `<div class="report"><div class="empty">Failed to load: ${e}. Is the server running and data generated (lumen demo)?</div></div>`);
 });
 </script>
 </body>

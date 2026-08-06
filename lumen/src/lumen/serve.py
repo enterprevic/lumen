@@ -1,13 +1,16 @@
-"""Local map dashboard for the activity index. Stdlib http.server only.
+"""Local dashboard: activity map, event study, and GDP nowcast. Stdlib http.server.
 
 Joins activity_panel.parquet to boundaries.parquet per month and serves district
-polygons colored by anomaly z, plus a Leaflet page. Leaflet loads from CDN, so
-this is a local viewer, not the CSP-hardened production dashboard.
+polygons colored by anomaly z, plus event-study and nowcast views. Leaflet loads
+from CDN, so this is a local viewer, not the CSP-hardened production dashboard.
 
-  GET /                     the map page
-  GET /api/meta             months, iso3 list, z-range
+  GET /                     the dashboard page
+  GET /api/meta             months, iso3 list, z-range, demo/GDP availability
   GET /api/geojson?month=   districts as GeoJSON for one month, joined to index
   GET /api/series?id=       one district's monthly time series
+  GET /api/events           the policy-shock catalog
+  GET /api/event?key=       difference-in-differences + timeline for one event
+  GET /api/nowcast          rolling-origin GDP-nowcast backtest (needs a GDP csv)
 """
 from __future__ import annotations
 
@@ -21,6 +24,9 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
+from . import events as events_mod
+from . import nowcast as nowcast_mod
+from . import trends as trends_mod
 from .config import Config
 
 _PAGE = Path(__file__).parent / "static" / "map.html"
@@ -52,8 +58,15 @@ class _Data:
                 f"No boundaries at {cfg.boundaries_path}. Run `lumen boundaries <file>` "
                 "or `lumen demo` first."
             )
+        self.cfg = cfg
+        # A GDP csv is what the nowcast needs; the demo writes one, real use supplies WDI/NBS.
+        self.gdp_csv = cfg.out_dir / "demo_gdp.csv"
+        self.is_demo = self.gdp_csv.exists()
         self.panel = pd.read_parquet(cfg.panel_path)
         self.geo = gpd.read_parquet(cfg.boundaries_path)[["id", "geometry"]]
+        # [[south, west], [north, east]] so the map fits the actual data, not a fixed view.
+        b = self.geo.total_bounds
+        self._bounds = [[float(b[1]), float(b[0])], [float(b[3]), float(b[2])]]
         # Simplify geometries to keep GeoJSON payloads small.
         try:
             self.geo["geometry"] = self.geo.geometry.simplify(0.01, preserve_topology=True)
@@ -69,14 +82,60 @@ class _Data:
             self.z_lo, self.z_hi = -3.0, 3.0
 
     def meta(self) -> dict:
+        countries = sorted(self.panel["iso3"].dropna().unique().tolist())
+        # The event study is a difference-in-differences; it needs control countries
+        # (>1 iso3) or it degenerates to a control-free before/after. Gate the tab on it.
+        events_usable = len(countries) > 1
+        # Trends fits a multi-year line; it needs >=3 distinct years to be meaningful.
+        n_years = self.panel["month"].str[:4].nunique()
+        trends_usable = n_years >= 3
         return {
             "months": self.months,
-            "iso3": sorted(self.panel["iso3"].dropna().unique().tolist()),
+            "iso3": countries,
             "z_lo": round(self.z_lo, 3),
             "z_hi": round(self.z_hi, 3),
             "latest": self.months[-1] if self.months else None,
             "n_districts": int(self.panel["id"].nunique()),
+            "is_demo": self.is_demo,
+            "has_gdp": self.gdp_csv.exists(),
+            "bounds": self._bounds,
+            "capabilities": {
+                "map": True,
+                "trends": trends_usable,
+                "events": events_usable,
+                "nowcast": self.gdp_csv.exists(),
+            },
         }
+
+    @lru_cache(maxsize=4)
+    def trends(self) -> str:
+        # Use the module's inclusive defaults (all readable districts; confidence
+        # carried by R2 + coverage), not a strict brightness/coverage cutoff.
+        return json.dumps(trends_mod.structural_change_json(self.cfg))
+
+    def events(self) -> dict:
+        return {"events": [
+            {"key": e.key, "date": e.date, "title": e.title,
+             "description": e.description, "treated_iso3": list(e.treated_iso3),
+             "tags": list(e.tags)}
+            for e in events_mod.CATALOG
+        ]}
+
+    @lru_cache(maxsize=32)
+    def event(self, key: str, pre: int = 6, post: int = 6) -> str:
+        ev = events_mod.get_event(key)
+        study = events_mod.study(self.cfg, ev, pre=pre, post=post)
+        study["timeline"] = events_mod.timeline(self.cfg, ev)["series"]
+        return json.dumps(study)
+
+    @lru_cache(maxsize=4)
+    def nowcast(self, level: str = "iso3") -> str:
+        if not self.gdp_csv.exists():
+            return json.dumps({"error": "No GDP csv. Demo writes data/out/demo_gdp.csv; "
+                               "real use supplies WDI/NBS GDP via `lumen nowcast`."})
+        r = nowcast_mod.backtest(self.cfg, self.gdp_csv, level=level)
+        r["is_demo"] = self.is_demo
+        return json.dumps(r)
 
     @lru_cache(maxsize=64)
     def geojson(self, month: str) -> str:
@@ -144,6 +203,18 @@ def _make_handler(data: _Data):
                 if u.path == "/api/series":
                     did = (q.get("id") or [""])[0]
                     return self._send(json.dumps(data.series(did)), "application/json")
+                if u.path == "/api/events":
+                    return self._send(json.dumps(data.events()), "application/json")
+                if u.path == "/api/event":
+                    key = (q.get("key") or [""])[0]
+                    pre = int((q.get("pre") or [6])[0])
+                    post = int((q.get("post") or [6])[0])
+                    return self._send(data.event(key, pre, post), "application/json")
+                if u.path == "/api/nowcast":
+                    level = (q.get("level") or ["iso3"])[0]
+                    return self._send(data.nowcast(level), "application/json")
+                if u.path == "/api/trends":
+                    return self._send(data.trends(), "application/json")
                 return self._send(json.dumps({"error": "not found"}),
                                   "application/json", 404)
             except Exception as e:  # never leak a stack trace to the browser
