@@ -16,6 +16,14 @@ def build(cfg: Config) -> pd.DataFrame:
 
     df = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
     df = df.drop_duplicates(["id", "month"], keep="last")
+
+    # A large spread in district count across months usually means two different
+    # datasets (e.g. leftover demo months) got mixed into data/out/monthly/.
+    per_month = df.groupby("month")["id"].nunique()
+    if len(per_month) > 1 and per_month.max() > 3 * per_month.min():
+        print(f"[index] WARNING: district count varies {per_month.min()}..{per_month.max()} "
+              "across months - data/out/monthly/ may mix datasets (demo + real?).")
+
     meta = df.drop_duplicates("id")[[c for c in ("id", "iso3", "name") if c in df.columns]]
 
     # Complete (id x month) grid so 12-month lags align on calendar time.
@@ -26,8 +34,11 @@ def build(cfg: Config) -> pd.DataFrame:
     value_cols = ["sol", "rad_mean", "lit_frac", "valid_frac", "flare_frac", "cvg_mean"]
     d = df.set_index(["id", "date"])[value_cols].reindex(full).reset_index()
 
+    # Strict flag for single-month tier-A; soft flag lets partial-coverage months
+    # (still mostly clear) feed the seasonal baseline and the 3-month smoother.
     d["usable"] = (d["valid_frac"] >= cfg.min_valid_frac) & d["sol"].notna()
-    d["log_sol"] = np.where(d["usable"], np.log1p(d["sol"]), np.nan)
+    d["usable_soft"] = (d["valid_frac"] >= cfg.min_valid_frac_soft) & d["sol"].notna()
+    d["log_sol"] = np.where(d["usable_soft"], np.log1p(d["sol"]), np.nan)
     d["cal"] = d["date"].dt.month
 
     # Robust seasonal baseline per (district, calendar month): median and MAD.
@@ -53,20 +64,29 @@ def build(cfg: Config) -> pd.DataFrame:
     d["yoy_log"] = d["log_sol"] - d.groupby("id")["log_sol"].shift(12)
 
     # Confidence tiers.
-    tier_c = (
-        (~d["usable"])
-        | (d["lit_frac"] < cfg.min_lit_frac)
-        | d["z"].isna()
-    )
+    #
+    # A district-month is readable if it has a usable anomaly for that month OR a
+    # valid 3-month smoothed anomaly (z_3m). Single-month VIIRS at ADM2 is noisy,
+    # so dim/cloudy-but-lit districts that miss a clean single month are still
+    # measurable once smoothed - excluding them was too strict. z_3m is exactly the
+    # tool for this (the "never publish a single-month z alone" rule).
+    lit_enough = d["lit_frac"] >= cfg.min_lit_frac
+    has_month = d["usable_soft"] & d["z"].notna()   # readable this month (incl. partial coverage)
+    has_smooth = d["z_3m"].notna()                  # or backed by the 3-month smoother
+
+    tier_c = (~lit_enough) | (~(has_month | has_smooth))
     tier_a = (
-        d["usable"]
+        has_month
         & (d["cvg_mean"] >= cfg.tier_a_cvg)
         & (d["valid_frac"] >= cfg.tier_a_valid)
         & (d["flare_frac"] <= cfg.tier_a_flare)
-        & (d["lit_frac"] >= cfg.min_lit_frac)
+        & lit_enough
         & (d["base_n"] >= 6)
     )
     d["tier"] = np.select([tier_c, tier_a], ["C", "A"], default="B")
+    # Record which signal backs a reading, so consumers know a B came from smoothing.
+    d["z_source"] = np.select(
+        [d["tier"] == "C", has_month], ["none", "month"], default="smoothed")
 
     # Anomaly flags: two consecutive months beyond the threshold, same sign.
     zf = cfg.z_flag

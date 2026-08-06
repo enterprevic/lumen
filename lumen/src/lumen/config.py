@@ -37,7 +37,8 @@ class Config:
     flare_buffer_km: float = 5.0  # exclusion radius around gas-flare sites
 
     # --- index construction ---
-    min_valid_frac: float = 0.6   # district-month usable if >= this share of pixels valid
+    min_valid_frac: float = 0.6   # single-month usable (strict, for month-level z) if >= this share valid
+    min_valid_frac_soft: float = 0.3  # partial-coverage floor: still feeds the baseline + z_3m
     min_lit_frac: float = 0.005   # below this the district is too dark to read
     baseline_min_obs: int = 3     # min historical obs for a (district, calendar-month) baseline
     z_flag: float = 2.0           # |z| threshold for anomaly flags (2 consecutive months)
