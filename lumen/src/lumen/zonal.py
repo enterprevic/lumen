@@ -28,8 +28,14 @@ def _extract(raster_path: Path, gdf: gpd.GeoDataFrame, ops: list[str]) -> pd.Dat
     return res.rename(columns={"district_id": "id"})
 
 
-def process_month(cfg: Config, ym_dash: str) -> Path | None:
-    """Masked zonal statistics for one month -> data/out/monthly/YYYY-MM.parquet."""
+def process_month(cfg: Config, ym_dash: str,
+                  tiles: list[tuple[str, dict]] | None = None) -> Path | None:
+    """Masked zonal statistics for one month -> data/out/monthly/YYYY-MM.parquet.
+
+    `tiles` is a list of (label, {"rad", "cvg"}) pairs. Defaults to the six EOG
+    composite tiles; the Black Marble adapter passes its single mosaicked pair,
+    so both sources share this masking + aggregation path unchanged.
+    """
     if not cfg.boundaries_path.exists():
         raise SystemExit("No boundaries prepared. Run: lumen boundaries <path-to-CGAZ-ADM2>")
 
@@ -39,11 +45,13 @@ def process_month(cfg: Config, ym_dash: str) -> Path | None:
         print("[zonal] WARNING: no flare catalog in data/raw/flares/ - "
               "oil/gas districts (Niger Delta, Gulf states, Permian...) will be contaminated")
 
+    if tiles is None:
+        tiles = [(t, tile_paths(cfg, ym_dash, t)) for t in TILES]
+
     tmp_dir = cfg.interim_dir / "masked" / ym_dash.replace("-", "")
     parts: list[pd.DataFrame] = []
 
-    for tile in TILES:
-        tp = tile_paths(cfg, ym_dash, tile)
+    for tile, tp in tiles:
         if tp is None:
             print(f"[zonal] {ym_dash}: tile {tile} missing, skipping (run fetch first)")
             continue

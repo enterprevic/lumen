@@ -25,7 +25,7 @@ def load_flare_buffers(cfg: Config) -> gpd.GeoSeries | None:
     frames = []
     for f in files:
         try:
-            df = pd.read_csv(f)
+            df = pd.read_csv(f, comment="#")
         except Exception:
             continue
         low = {c.lower().strip(): c for c in df.columns}

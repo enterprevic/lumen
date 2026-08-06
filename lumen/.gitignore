@@ -1,4 +1,5 @@
-data/
+# Runtime data dir only (not the bundled package resource in src/lumen/data/).
+/data/
 .env
 __pycache__/
 *.egg-info/
