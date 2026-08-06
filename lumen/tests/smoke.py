@@ -24,6 +24,7 @@ from lumen.config import Config          # noqa: E402
 from lumen.index import build            # noqa: E402
 from lumen.mask import build_masked_tile, load_flare_buffers  # noqa: E402
 from lumen.zonal import _extract         # noqa: E402
+from lumen import demo, events, nowcast  # noqa: E402
 
 
 def make_synthetic(tmp: Path, cfg: Config):
@@ -128,6 +129,30 @@ def test_index(cfg: Config):
           f"flag={last.loc['CITY','flag']}, yoy_log={last.loc['CITY','yoy_log']:.2f})")
 
 
+def test_events_and_nowcast(cfg: Config):
+    """Generate the demo panel, then confirm both engines recover its baked-in signal."""
+    demo.generate(cfg, seed=7)
+
+    # The naira float is a Nigeria-wide contraction: DiD should be clearly negative.
+    naira = events.study(cfg, events.get_event("naira_float_2023"))
+    assert naira["did"] < -0.5, f"naira DiD not negative: {naira['did']}"
+    assert naira["t_stat"] < -2, f"naira not significant: {naira['t_stat']}"
+    assert naira["n_treated"] == 10 and naira["n_control"] > 0
+
+    # AfCFTA is a small, diffuse positive - it should NOT read as a strong effect.
+    afcfta = events.study(cfg, events.get_event("afcfta_trading_2021"), post=12)
+    assert abs(afcfta["t_stat"]) < abs(naira["t_stat"]), "AfCFTA should be weaker than naira float"
+
+    r = nowcast.backtest(cfg, cfg.out_dir / "demo_gdp.csv")
+    assert r["n_obs"] > 0 and r["oos_corr"] is not None
+    assert 0.0 <= r["hit_rate"] <= 1.0
+    # GDP is built from the lights, so out-of-sample corr must be recoverable.
+    assert r["oos_corr"] > 0.3, f"nowcast corr too low: {r['oos_corr']}"
+
+    print(f"[smoke] events+nowcast OK  (naira DiD={naira['did']:.2f} t={naira['t_stat']:.1f}, "
+          f"afcfta t={afcfta['t_stat']:.1f}, nowcast corr={r['oos_corr']:.2f})")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
@@ -135,4 +160,8 @@ if __name__ == "__main__":
         cfg.ensure_dirs()
         test_mask_and_zonal(tmp, cfg)
         test_index(cfg)
+    with tempfile.TemporaryDirectory() as td:
+        cfg = Config(data_dir=Path(td) / "data")
+        cfg.ensure_dirs()
+        test_events_and_nowcast(cfg)
         print("[smoke] ALL PASS")
